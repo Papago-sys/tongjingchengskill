@@ -1,0 +1,531 @@
+{
+  "name": "AI Agent with Skills",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "agent",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 460],
+      "webhookId": "agent-webhook",
+      "notes": "接收外部请求，触发 Agent 对话"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=user_id",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{ $('Get Feishu Token').item.json.tenant_access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "receive_id",
+              "value": "={{ $json.body.user_id }}"
+            },
+            {
+              "name": "msg_type",
+              "value": "text"
+            },
+            {
+              "name": "content",
+              "value": "={{ JSON.stringify({ text: $('AI Response').item.json.choices[0].message.content }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "send-feishu",
+      "name": "Send to Feishu",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1620, 620],
+      "notes": "将 Agent 回复发送到飞书"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://oapi.dingtalk.com/robot/send?access_token={{ $env.DINGTALK_TOKEN }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ msgtype: 'text', text: { content: $('AI Response').item.json.choices[0].message.content } }) }}",
+        "options": {}
+      },
+      "id": "send-dingtalk",
+      "name": "Send to DingTalk",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1620, 780],
+      "notes": "将 Agent 回复发送到钉钉"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token={{ $('Get WeCom Token').item.json.access_token }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ touser: $json.body.user_id, msgtype: 'text', agentid: $env.WECOM_AGENT_ID, text: { content: $('AI Response').item.json.choices[0].message.content } }) }}",
+        "options": {}
+      },
+      "id": "send-wecom",
+      "name": "Send to WeCom",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1620, 940],
+      "notes": "将 Agent 回复发送到企业微信"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ response: $('AI Response').item.json.choices[0].message.content, conversation_id: $('Load Session').item.json.conversation_id, model: $('AI Response').item.json.model, usage: $('AI Response').item.json.usage }) }}",
+        "options": {}
+      },
+      "id": "respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1620, 460],
+      "notes": "通过 Webhook 返回 Agent 响应"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 解析输入消息和元数据\nconst input = $input.item.json;\nconst body = input.body || input.query || input;\n\nreturn {\n  message: body.message || body.text || body.content || '',\n  user_id: body.user_id || body.userId || 'default-user',\n  conversation_id: body.conversation_id || body.sessionId || `${body.user_id || 'default'}-${new Date().toISOString().slice(0,10)}`,\n  platform: body.platform || 'webhook',\n  model: body.model || 'openai',\n  skills: body.skills || [],\n  system_prompt: body.system_prompt || '',\n  timestamp: new Date().toISOString(),\n  metadata: body.metadata || {}\n};"
+      },
+      "id": "parse-input",
+      "name": "Parse Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 460],
+      "notes": "解析输入消息，提取用户ID、会话ID、模型选择等信息"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 加载或创建会话\nconst cid = $input.item.json.conversation_id;\nconst convKey = `conv_${cid}`;\nlet history = $getWorkflowStaticData('global')[convKey];\n\nif (!history) {\n  history = {\n    conversation_id: cid,\n    messages: [],\n    created_at: new Date().toISOString(),\n    updated_at: new Date().toISOString()\n  };\n}\n\n// 限制历史消息数量（保留最近 20 轮）\nconst maxMessages = 40; // 20 轮 = 40 条消息\nif (history.messages.length > maxMessages) {\n  history.messages = history.messages.slice(-maxMessages);\n}\n\n// 添加当前用户消息\nhistory.messages.push({\n  role: 'user',\n  content: $input.item.json.message,\n  timestamp: $input.item.json.timestamp\n});\n\nhistory.updated_at = new Date().toISOString();\n$getWorkflowStaticData('global')[convKey] = history;\n\nreturn {\n  conversation_id: cid,\n  messages: history.messages,\n  message_count: history.messages.length\n};"
+      },
+      "id": "load-session",
+      "name": "Load Session",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 460],
+      "notes": "加载会话历史（内存存储），支持多轮对话上下文管理"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Skill 动态加载系统\nconst requestedSkills = $('Parse Input').item.json.skills;\nconst platform = $('Parse Input').item.json.platform;\n\n// Skill 注册表 - 每个 skill 定义名称、描述和 system prompt 片段\nconst skillRegistry = {\n  'code-assistant': {\n    name: '代码助手',\n    description: '帮助编写、审查、调试代码',\n    systemPrompt: '你是一个专业的编程助手。当用户请求帮助编写代码时：\\n1. 先理解需求，确认技术栈\\n2. 提供清晰、有注释的代码\\n3. 解释关键逻辑\\n4. 指出潜在问题和最佳实践\\n优先使用中文回复。'\n  },\n  'data-analyst': {\n    name: '数据分析',\n    description: '分析数据、生成报表、可视化建议',\n    systemPrompt: '你是一个数据分析专家。擅长：\\n1. 数据清洗和预处理\\n2. 统计分析和趋势识别\\n3. 生成分析报告\\n4. 推荐可视化方案\\n使用中文回复，数据用表格呈现。'\n  },\n  'translator': {\n    name: '翻译助手',\n    description: '多语言翻译，支持中英日韩等',\n    systemPrompt: '你是一个专业翻译。规则：\\n1. 保持原文风格和语气\\n2. 专业术语准确翻译\\n3. 需要时提供翻译说明\\n4. 支持中、英、日、韩互译\\n先确认源语言和目标语言，然后翻译。'\n  },\n  'summarizer': {\n    name: '内容摘要',\n    description: '总结文章、文档、会议记录',\n    systemPrompt: '你是一个内容摘要专家。规则：\\n1. 提取核心要点（3-5 条）\\n2. 保留关键数据和结论\\n3. 标注重要程度\\n4. 控制摘要长度在原文 20%-30%\\n用中文输出结构化摘要。'\n  },\n  'notification-helper': {\n    name: '通知助手',\n    description: '格式化和发送通知消息',\n    systemPrompt: `你是一个通知消息格式化助手。根据目标平台调整消息格式：\n- 飞书：支持富文本卡片、Markdown\n- 钉钉：支持 Markdown、链接、@人\n- 企业微信：支持 Markdown、文本、图片\n- Webhook：返回 JSON 格式\n当前平台: ${platform}\n请根据平台特性优化消息格式。`\n  },\n  'workflow-builder': {\n    name: '工作流构建',\n    description: '帮助设计和构建自动化工作流',\n    systemPrompt: '你是一个自动化工作流专家（n8n）。帮助用户：\\n1. 分析业务需求，拆解为自动化步骤\\n2. 设计工作流节点和连接\\n3. 生成 n8n workflow JSON\\n4. 优化已有工作流\\n输出可导入 n8n 的 JSON 格式。'\n  }\n};\n\n// 加载请求的 skills\nlet skillPrompts = [];\nlet activeSkills = [];\n\nif (requestedSkills.length > 0) {\n  for (const skillName of requestedSkills) {\n    if (skillRegistry[skillName]) {\n      activeSkills.push(skillRegistry[skillName]);\n      skillPrompts.push(`## ${skillRegistry[skillName].name}\\n${skillRegistry[skillName].systemPrompt}`);\n    }\n  }\n}\n\n// 如果没有指定 skill，自动匹配\nif (activeSkills.length === 0) {\n  const message = $('Parse Input').item.json.message.toLowerCase();\n  \n  for (const [key, skill] of Object.entries(skillRegistry)) {\n    const keywords = {\n      'code-assistant': ['代码', '编程', 'bug', '函数', '开发', 'api', 'code', 'debug', 'function'],\n      'data-analyst': ['数据', '分析', '统计', '报表', '图表', 'data', 'analysis', 'chart'],\n      'translator': ['翻译', 'translate', '英文', '日语', '韩语'],\n      'summarizer': ['总结', '摘要', '概括', 'summarize', 'summary'],\n      'notification-helper': ['通知', '消息', '发送', '飞书', '钉钉', '企微'],\n      'workflow-builder': ['工作流', '自动化', 'n8n', 'workflow', 'automation']\n    };\n    \n    if (keywords[key]?.some(kw => message.includes(kw))) {\n      activeSkills.push(skill);\n      skillPrompts.push(`## ${skill.name}\\n${skill.systemPrompt}`);\n    }\n  }\n}\n\n// 构建 system prompt\nconst baseSystemPrompt = $('Parse Input').item.json.system_prompt || '';\nconst defaultSystemPrompt = '你是一个智能 AI Agent，可以通过 Skill 系统动态切换专业能力。用中文回复，简洁高效。';\n\nconst fullSystemPrompt = [\n  baseSystemPrompt || defaultSystemPrompt,\n  '\\n\\n# 当前激活的 Skills',\n  ...skillPrompts.map((p, i) => `\\n\\n[${i+1}] ${p}`),\n  '\\n\\n# 规则',\n  '- 根据用户需求，使用最匹配的 Skill 能力回复',\n  '- 如果需要多个 Skill，综合使用它们',\n  '- 回复时标注使用了哪个 Skill'\n].join('');\n\nreturn {\n  system_prompt: fullSystemPrompt,\n  active_skills: activeSkills.map(s => s.name),\n  skills_count: activeSkills.length,\n  auto_matched: requestedSkills.length === 0\n};"
+      },
+      "id": "skill-loader",
+      "name": "Skill Loader",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 460],
+      "notes": "Skill 动态加载系统 - 支持指定 skill 或自动匹配，内置 6 个 skill"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Parse Input').item.json.model }}",
+              "rightValue": "openai",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "model-router",
+      "name": "Model Router",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 460],
+      "notes": "根据用户选择的模型路由到不同的 LLM 后端"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Skill Loader').item.json.system_prompt }}\n\n# 对话历史\n{{ $('Load Session').item.json.messages.map(m => `${m.role}: ${m.content}`).join('\\n') }}\n\n# 最新用户消息\nuser: {{ $('Parse Input').item.json.message }}\n\nassistant:",
+        "model": "gpt-4o",
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 4096
+        }
+      },
+      "id": "openai-node",
+      "name": "OpenAI GPT-4o",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.6,
+      "position": [1340, 300],
+      "notes": "OpenAI GPT-4o 模型节点",
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Skill Loader').item.json.system_prompt }}\n\n# 对话历史\n{{ $('Load Session').item.json.messages.map(m => `${m.role}: ${m.content}`).join('\\n') }}\n\n# 最新用户消息\nuser: {{ $('Parse Input').item.json.message }}\n\nassistant:",
+        "model": "claude-sonnet-4-20250514",
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 4096,
+          "anthropicVersion": "bedrock-2023-05-31"
+        }
+      },
+      "id": "anthropic-node",
+      "name": "Anthropic Claude",
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1.3,
+      "position": [1340, 460],
+      "notes": "Anthropic Claude 模型节点",
+      "credentials": {
+        "anthropicApi": {
+          "id": "YOUR_ANTHROPIC_CREDENTIAL_ID",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_BASE_URL || 'http://localhost:11434' }}/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.OLLAMA_MODEL || 'llama3', messages: [{ role: 'system', content: $('Skill Loader').item.json.system_prompt }, ...$('Load Session').item.json.messages, { role: 'user', content: $('Parse Input').item.json.message }], stream: false, options: { temperature: 0.7 } }) }}",
+        "options": {}
+      },
+      "id": "ollama-node",
+      "name": "Ollama Local",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 620],
+      "notes": "Ollama 本地模型节点"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 统一 AI 响应格式\nconst response = $input.item.json;\n\n// 标准化不同模型的响应格式\nlet content = '';\nlet model = '';\nlet usage = {};\n\nif (response.choices) {\n  // OpenAI 格式\n  content = response.choices[0]?.message?.content || '';\n  model = response.model || 'openai';\n  usage = response.usage || {};\n} else if (response.content) {\n  // Anthropic 格式\n  content = Array.isArray(response.content) \n    ? response.content.find(b => b.type === 'text')?.text || ''\n    : response.content || '';\n  model = response.model || 'anthropic';\n} else if (response.message) {\n  // Ollama 格式\n  content = response.message?.content || '';\n  model = response.model || 'ollama';\n} else {\n  content = JSON.stringify(response);\n  model = 'unknown';\n}\n\n// 保存 AI 响应到会话历史\nconst session = $('Load Session').item.json;\nconst cid = session.conversation_id;\nconst convKey = `conv_${cid}`;\nconst staticData = $getWorkflowStaticData('global');\n\nif (staticData[convKey]) {\n  staticData[convKey].messages.push({\n    role: 'assistant',\n    content: content,\n    timestamp: new Date().toISOString(),\n    model: model,\n    skills_used: $('Skill Loader').item.json.active_skills\n  });\n}\n\nreturn {\n  content,\n  model,\n  usage,\n  conversation_id: cid,\n  skills_used: $('Skill Loader').item.json.active_skills,\n  message_count: session.message_count + 1\n};"
+      },
+      "id": "format-response",
+      "name": "Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1420, 460],
+      "notes": "统一不同模型的响应格式，保存到会话历史"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Parse Input').item.json.platform }}",
+              "rightValue": "feishu",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "platform-router",
+      "name": "Platform Router",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1520, 460],
+      "notes": "根据来源平台路由响应"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ app_id: $env.FEISHU_APP_ID, app_secret: $env.FEISHU_APP_SECRET }) }}",
+        "options": {}
+      },
+      "id": "get-feishu-token",
+      "name": "Get Feishu Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1520, 620],
+      "notes": "获取飞书 tenant_access_token"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid={{ $env.WECOM_CORP_ID }}&corpsecret={{ $env.WECOM_CORP_SECRET }}",
+        "options": {}
+      },
+      "id": "get-wecom-token",
+      "name": "Get WeCom Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1520, 940],
+      "notes": "获取企业微信 access_token"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Error handler\nconst error = $input.item.json;\nconsole.error('Agent workflow error:', JSON.stringify(error));\n\nreturn {\n  error: true,\n  message: error.message || 'Agent 工作流执行出错',\n  timestamp: new Date().toISOString(),\n  details: error\n};"
+      },
+      "id": "error-handler",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 800],
+      "notes": "全局错误处理节点"
+    },
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [240, 800],
+      "notes": "定时触发（用于清理过期会话等维护任务）"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 会话清理：删除超过 24 小时的会话\nconst staticData = $getWorkflowStaticData('global');\nconst now = Date.now();\nconst maxAge = 24 * 60 * 60 * 1000; // 24 小时\nlet cleaned = 0;\n\nfor (const [key, session] of Object.entries(staticData)) {\n  if (key.startsWith('conv_')) {\n    const updatedAt = new Date(session.updated_at).getTime();\n    if (now - updatedAt > maxAge) {\n      delete staticData[key];\n      cleaned++;\n    }\n  }\n}\n\nreturn {\n  cleaned_sessions: cleaned,\n  remaining_sessions: Object.keys(staticData).filter(k => k.startsWith('conv_')).length,\n  timestamp: new Date().toISOString()\n};"
+      },
+      "id": "session-cleanup",
+      "name": "Session Cleanup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 800],
+      "notes": "清理超过 24 小时的过期会话"
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Input": {
+      "main": [
+        [
+          {
+            "node": "Load Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Session": {
+      "main": [
+        [
+          {
+            "node": "Skill Loader",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skill Loader": {
+      "main": [
+        [
+          {
+            "node": "Model Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Model Router": {
+      "main": [
+        [
+          {
+            "node": "OpenAI GPT-4o",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI GPT-4o": {
+      "main": [
+        [
+          {
+            "node": "Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic Claude": {
+      "main": [
+        [
+          {
+            "node": "Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Local": {
+      "main": [
+        [
+          {
+            "node": "Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Response": {
+      "main": [
+        [
+          {
+            "node": "Platform Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Platform Router": {
+      "main": [
+        [
+          {
+            "node": "Get Feishu Token",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send to DingTalk",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send to WeCom",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Feishu Token": {
+      "main": [
+        [
+          {
+            "node": "Send to Feishu",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Session Cleanup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "error-handler-workflow"
+  },
+  "pinData": {},
+  "versionId": null,
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "ai-agent-with-skills"
+  },
+  "tags": [
+    {
+      "name": "AI Agent",
+      "id": "tag-ai-agent"
+    },
+    {
+      "name": "n8n",
+      "id": "tag-n8n"
+    },
+    {
+      "name": "Skill System",
+      "id": "tag-skill"
+    }
+  ]
+}
